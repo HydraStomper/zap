@@ -87,6 +87,23 @@ impl<'src> Converter<'src> {
 			}
 		}
 
+		// register every type declaration up front, so a namespace can refer to
+		// types declared in the namespaces around it, including the top level
+		for (decls, path) in nsdecls.iter().chain(std::iter::once(&(&config.decls, vec![]))) {
+			for decl in decls.iter() {
+				if let SyntaxDecl::Ty(tydecl) = decl {
+					self.tydecls.insert(
+						path.iter()
+							.copied()
+							.chain(std::iter::once(tydecl.name.name))
+							.collect::<Vec<_>>()
+							.join("."),
+						tydecl.clone(),
+					);
+				}
+			}
+		}
+
 		for (decls, path) in nsdecls
 			.into_iter()
 			// reverse so namespaces higher can use types from namespaces lower
@@ -99,18 +116,6 @@ impl<'src> Converter<'src> {
 				SyntaxDecl::Ty(tydecl) => Some(tydecl),
 				_ => None,
 			});
-
-			for tydecl in current_tydecls.clone() {
-				self.tydecls.insert(
-					self.path
-						.iter()
-						.copied()
-						.chain(std::iter::once(tydecl.name.name))
-						.collect::<Vec<_>>()
-						.join("."),
-					tydecl.clone(),
-				);
-			}
 
 			for tydecl in current_tydecls {
 				let tydecl = self.tydecl(tydecl);
@@ -692,6 +697,23 @@ impl<'src> Converter<'src> {
 		}
 	}
 
+	/// Finds the type declaration a name refers to from the current namespace,
+	/// looking in the current namespace first and then in each enclosing one,
+	/// up to the top level. Returns the scope it was declared in along with it.
+	fn lookup_tydecl(&self, name: &str) -> Option<(Vec<&'src str>, SyntaxTyDecl<'src>)> {
+		(0..=self.path.len()).rev().find_map(|len| {
+			let scope = &self.path[..len];
+			let key = scope
+				.iter()
+				.copied()
+				.chain(std::iter::once(name))
+				.collect::<Vec<_>>()
+				.join(".");
+
+			self.tydecls.get(&key).map(|tydecl| (scope.to_vec(), tydecl.clone()))
+		})
+	}
+
 	fn tydecl(&mut self, tydecl: &SyntaxTyDecl<'src>) -> TyDecl<'src> {
 		let key = self
 			.path
@@ -878,15 +900,7 @@ impl<'src> Converter<'src> {
 				"unknown" => Ty::Opt(Box::new(Ty::Unknown)),
 
 				_ => {
-					let path = self
-						.path
-						.iter()
-						.copied()
-						.chain(std::iter::once(ref_ty.name))
-						.collect::<Vec<_>>()
-						.join(".");
-
-					let Some(tydecl) = self.tydecls.get(&path).cloned() else {
+					let Some((scope, tydecl)) = self.lookup_tydecl(ref_ty.name) else {
 						self.report(Report::AnalyzeUnknownTypeRef {
 							span: ref_ty.span(),
 							name: Cow::Borrowed(ref_ty.name),
@@ -895,7 +909,10 @@ impl<'src> Converter<'src> {
 						return Ty::Opt(Box::new(Ty::Unknown));
 					};
 
+					// a type from an enclosing scope resolves its own references from that scope
+					let path = std::mem::replace(&mut self.path, scope);
 					let tydecl = self.tydecl(&tydecl);
+					self.path = path;
 					if tydecl.inline {
 						(*tydecl.ty.borrow()).clone()
 					} else {
@@ -1104,8 +1121,11 @@ impl<'src> Converter<'src> {
 			}
 
 			SyntaxTyKind::Ref(ref_ty) => {
-				let key = self
-					.path
+				let Some((scope, tydecl)) = self.lookup_tydecl(ref_ty.name) else {
+					return TyRecursionKind::None;
+				};
+
+				let key = scope
 					.iter()
 					.copied()
 					.chain(std::iter::once(ref_ty.name))
@@ -1116,11 +1136,9 @@ impl<'src> Converter<'src> {
 					TyRecursionKind::Unbounded(*ref_ty)
 				} else if searched.contains(&key) {
 					TyRecursionKind::None
-				} else if let Some(tydecl) = self.tydecls.get(&key) {
+				} else {
 					searched.insert(key);
 					self.ty_recursion_kind(target_path, &tydecl.ty, searched)
-				} else {
-					TyRecursionKind::None
 				}
 			}
 
