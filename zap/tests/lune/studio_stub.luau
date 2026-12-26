@@ -1,6 +1,6 @@
 --!strict
--- Requires the client module the way a plugin or the command bar does in edit mode,
--- where the game isn't running and nothing has set up the async library yet.
+-- Requires the client module the way a plugin or a story does in edit mode,
+-- where the game isn't running, and calls a function on the Studio stub.
 local luau = require("@lune/luau")
 local process = require("@lune/process")
 local clientCode, callPath, expected = process.args[1], process.args[2], process.args[3]
@@ -17,7 +17,6 @@ local runService = {
 	end,
 }
 
-local requireCalls = 0
 local rejected: string? = nil
 local fakeLib = {
 	reject = function(message: string)
@@ -33,7 +32,8 @@ local fakeLib = {
 }
 
 local script = {}
-local globals = {}
+-- The roblox-ts runtime sets this up before it requires the module
+local globals = { [script] = { Promise = fakeLib } }
 
 local environment = {
 	game = {
@@ -47,7 +47,6 @@ local environment = {
 	script = script,
 	CFrame = { Angles = function() end },
 	require = function()
-		requireCalls += 1
 		return fakeLib
 	end,
 	_G = globals,
@@ -57,11 +56,6 @@ local client = luau.load(clientCode, {
 	debugName = "Client",
 	environment = environment,
 })()
-
-assert(requireCalls == 0, "requiring the module loaded the async library")
-
--- Something like the roblox-ts runtime sets up the library after the module was required
-globals[script] = { Promise = fakeLib }
 
 local value = client[callPath].Call()
 assert(value == expected, `Call returned {value}, expected {expected}`)

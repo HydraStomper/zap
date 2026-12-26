@@ -57,13 +57,15 @@ impl<'src> ClientOutput<'src> {
 		}
 	}
 
-	fn async_lib_declaration(&self) -> Option<String> {
+	fn push_async_lib(&mut self) {
+		if self.config.fndecls().is_empty() {
+			return;
+		}
+
 		if self.config.typescript && self.config.yield_type == YieldType::Promise {
-			Some("local Promise = _G[script].Promise".to_string())
+			self.push_line("local Promise = _G[script].Promise")
 		} else if !self.config.async_lib.is_empty() {
-			Some(format!("local {} = {}", self.config.yield_type, self.config.async_lib))
-		} else {
-			None
+			self.push_line(&format!("local {} = {}", self.config.yield_type, self.config.async_lib))
 		}
 	}
 
@@ -72,10 +74,6 @@ impl<'src> ClientOutput<'src> {
 		self.indent();
 
 		self.push_line("local noop = function() end");
-
-		// Declared inside each stub function, so requiring the module in edit
-		// mode never loads the async library; only calling a function does.
-		let async_lib = self.async_lib_declaration();
 
 		self.push_line("return table.freeze({");
 		self.indent();
@@ -135,9 +133,6 @@ impl<'src> ClientOutput<'src> {
 							YieldType::Future => {
 								this.push("function()\n");
 								this.indent();
-								if let Some(declaration) = &async_lib {
-									this.push_line(declaration);
-								}
 								this.push_line("return Future.new(function()");
 								this.indent();
 								this.push_line(&format!(
@@ -152,9 +147,6 @@ impl<'src> ClientOutput<'src> {
 							YieldType::Promise => {
 								this.push("function()\n");
 								this.indent();
-								if let Some(declaration) = &async_lib {
-									this.push_line(declaration);
-								}
 								this.push_line(&format!(
 									"return Promise.reject(\"{} called when game is not running\")",
 									fndecl.display_path()
@@ -821,10 +813,6 @@ impl<'src> ClientOutput<'src> {
 
 		if !self.config.fndecls().is_empty() {
 			self.push_line("local function_call_id = 0");
-
-			if let Some(declaration) = self.async_lib_declaration() {
-				self.push_line(&declaration);
-			}
 		}
 
 		for evdecl in self
@@ -1495,6 +1483,9 @@ impl<'src> ClientOutput<'src> {
 		};
 
 		self.push(include_str!("base.luau"));
+
+		// Before the Studio stub, which returns early and also uses the async library
+		self.push_async_lib();
 
 		self.push_studio();
 

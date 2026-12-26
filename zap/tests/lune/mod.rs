@@ -42,9 +42,9 @@ fn test_compile() {
 	});
 }
 
-// The Studio stub mustn't load the async library when the module is required, only when it's called.
+// Calling a function on the Studio stub returns a rejected Promise or an errored Future.
 #[test]
-fn test_studio_stub_loads_async_lib_on_call() {
+fn test_studio_stub_uses_async_lib() {
 	let cases = [
 		(
 			"opt typescript = true\nopt yield_type = \"promise\"",
